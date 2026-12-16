@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from functools import partial
 from optparse import OptionParser
 from os import path
@@ -458,6 +459,27 @@ def interpret_result(logline):
     return "CRASH"
 
 
+def wait_for_console(console):
+    """ Wait for xenconsole to open the console of the paused guest """
+
+    # xl console execs xenconsole, which opens the guest's pty above the
+    # standard fds.  Give up after 10s (xenconsole itself waits up to 5s for
+    # the pty), or right away without /proc.
+    fd_dir = "/proc/{0}/fd".format(console.pid)
+    deadline = time.time() + 10
+
+    while (path.isdir(fd_dir) and console.poll() is None and
+           time.time() < deadline):
+        try:
+            for fd in os.listdir(fd_dir):
+                if (int(fd) > 2 and
+                    os.readlink(path.join(fd_dir, fd)).startswith("/dev/pts/")):
+                    return
+        except OSError: # An fd, or xenconsole, went away meanwhile
+            pass
+        time.sleep(0.01)
+
+
 def run_test_console(opts, test):
     """ Run a specific, obtaining results via xenconsole """
 
@@ -479,6 +501,8 @@ def run_test_console(opts, test):
         print("Executing '{0}'".format(" ".join(cmd)))
 
     console = Popen(cmd, stdout = PIPE)
+
+    wait_for_console(console)
 
     cmd = ['xl', 'unpause', test.vm_name()]
     if not opts.quiet:
