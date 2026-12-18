@@ -483,7 +483,10 @@ def wait_for_console(console):
 def run_test_console(opts, test):
     """ Run a specific, obtaining results via xenconsole """
 
-    cmd = ['xl', 'create', '-p', test.cfg_path()]
+    # The guest powers off right after printing its result.  Preserve the
+    # domain then, so that it isn't destroyed before that last line reaches
+    # xenconsole.
+    cmd = ['xl', 'create', '-p', test.cfg_path(), 'on_poweroff="preserve"']
     if not opts.quiet:
         print("Executing '{0}'".format(" ".join(cmd)))
 
@@ -495,6 +498,9 @@ def run_test_console(opts, test):
             print("Executing '{0}'".format(" ".join(cmd)))
         print(stderr)
         raise RunnerError("Failed to create VM")
+
+    # xl renames a preserved domain, so destroy it by domid
+    domid = check_output(['xl', 'domid', test.vm_name()]).strip()
 
     cmd = ['xl', 'console', test.vm_name()]
     if not opts.quiet:
@@ -514,12 +520,22 @@ def run_test_console(opts, test):
             print("Executing '{0}'".format(" ".join(cmd)))
         raise RunnerError("Failed to unpause VM")
 
-    stdout, _ = console.communicate()
+    # Read up to the result line, then destroy the preserved domain, which
+    # ends the console.  A guest that crashes is destroyed by xl instead
+    # (on_crash), which ends the console too.
+    lines = []
+    for line in iter(console.stdout.readline, ""):
+        lines.append(line.rstrip("\n"))
+        if "Test result:" in line:
+            break
+
+    with open(os.devnull, "w") as devnull: # Already gone if the guest crashed
+        subproc_call(['xl', 'destroy', domid], stderr = devnull)
+
+    console.communicate()
 
     if console.returncode:
         raise RunnerError("Failed to obtain VM console")
-
-    lines = stdout.splitlines()
 
     if lines:
         if not opts.quiet:
